@@ -38,20 +38,42 @@ Check: `which mpv yt-dlp`
 
 ## Install
 
+### One-liner (recommended)
+
+From anywhere (clones into `~/.local/src/yt-cli` if needed):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/niiithish/yt-cli/main/install.sh | bash
+```
+
+Or from a checkout:
+
 ```bash
 git clone https://github.com/niiithish/yt-cli.git
 cd yt-cli
-cargo install --path .        # no sudo — installs to ~/.cargo/bin/yt-cli
+./install.sh
 ```
 
-Ensure `~/.cargo/bin` is on your `PATH`.
+The script:
+
+- installs **Rust/cargo** via rustup if missing (user install, no root)
+- checks for **mpv** / **yt-dlp** (suggests how to add them if missing)
+- runs `cargo install --path .` → `~/.cargo/bin/yt-cli` (**no sudo**)
+
+### Manual
+
+```bash
+git clone https://github.com/niiithish/yt-cli.git
+cd yt-cli
+cargo install --path .
+```
+
+Ensure `~/.cargo/bin` is on your `PATH` (`source ~/.cargo/env` after a fresh rustup).
 
 Or run without installing:
 
 ```bash
 cargo run --release
-# or
-cargo run --release -- search "Wonderwall"
 ```
 
 ## Quick start (TUI)
