@@ -1,0 +1,144 @@
+# yt-cli
+
+Full-screen terminal player for [YouTube Music](https://music.youtube.com).
+
+Search the catalog, pick a track, and play audio — all from a TUI powered by **mpv** and **yt-dlp**. Optional account connect for liked songs and library playlists.
+
+Uses the unofficial YouTube Music Innertube/web API (same family as [ytmusicapi](https://github.com/sigma67/ytmusicapi)). That surface can change without notice.
+
+![Rust](https://img.shields.io/badge/rust-1.70%2B-orange)
+![License](https://img.shields.io/badge/license-MIT-blue)
+
+## Features
+
+- **Full-screen TUI** (default) — search, browse results, play in the background
+- **Scriptable CLI** — `search`, `play`, `liked`, `library` for one-shot use
+- **No account required** for public search + playback
+- Optional **browser-cookie auth** for liked songs and library lists
+
+## Requirements
+
+| Dependency | Purpose |
+|------------|---------|
+| [Rust](https://rustup.rs/) 1.70+ | Build from source |
+| [mpv](https://mpv.io/) | Audio playback |
+| [yt-dlp](https://github.com/yt-dlp/yt-dlp) | Resolve YouTube streams for mpv |
+
+```bash
+# Arch / Omarchy-style
+sudo pacman -S mpv yt-dlp
+
+# Debian / Ubuntu
+sudo apt install mpv yt-dlp
+```
+
+## Install
+
+```bash
+git clone https://github.com/niiithish/yt-cli.git
+cd yt-cli
+cargo install --path .
+```
+
+Binary lands in `~/.cargo/bin/yt-cli` (ensure that is on your `PATH`).
+
+Or run without installing:
+
+```bash
+cargo run --release
+# or
+cargo run --release -- search "Wonderwall"
+```
+
+## Quick start (TUI)
+
+```bash
+yt-cli
+```
+
+| Key | Action |
+|-----|--------|
+| Type + **Enter** | Search (search box focused) |
+| **/** or **i** | Focus search box |
+| **↑↓** / **j** **k** | Move selection |
+| **Enter** / **Space** | Play selected track (mpv, background) |
+| **s** | Stop playback |
+| **q** | Quit |
+
+## CLI commands
+
+| Command | Auth? | Description |
+|---------|-------|-------------|
+| `yt-cli` / `yt-cli tui` | no | Full-screen TUI |
+| `yt-cli search <query>` | no | Print search results (id, title, artist) |
+| `yt-cli play <id-or-url>` | no | Play with mpv (foreground) |
+| `yt-cli play <id> --dry-run` | no | Print player command only |
+| `yt-cli liked` | yes | List liked songs |
+| `yt-cli library songs` | yes | Library songs |
+| `yt-cli library playlists` | yes | Library playlists |
+| `yt-cli auth connect --headers <file>` | — | Import browser headers / OAuth JSON |
+| `yt-cli auth status` | — | Show auth state |
+
+### Examples
+
+```bash
+yt-cli search "Oasis Wonderwall"
+yt-cli play ZrOKjDZOtkA
+yt-cli play "https://music.youtube.com/watch?v=ZrOKjDZOtkA"
+```
+
+## Optional: connect your account
+
+Public search and play work without login. For **liked songs** and **library**, import browser headers from music.youtube.com:
+
+1. Sign in at https://music.youtube.com
+2. DevTools → Network → any `youtubei/v1` request
+3. Save headers to JSON (Cookie must include `__Secure-3PAPISID`):
+
+```json
+{
+  "cookie": "SID=...; __Secure-3PAPISID=...; ...",
+  "user-agent": "Mozilla/5.0 ...",
+  "x-goog-authuser": "0"
+}
+```
+
+4. Import:
+
+```bash
+yt-cli auth connect --headers ./headers.json
+yt-cli liked
+yt-cli library playlists
+```
+
+Credentials are stored under `~/.config/yt-cli/` and are **never** committed. Do not share your cookie file.
+
+## Project layout
+
+```
+src/
+  main.rs      # CLI entry
+  tui.rs       # Full-screen UI (ratatui)
+  client.rs    # YouTube Music Innertube client
+  parse.rs     # Response parsers
+  player.rs    # mpv / yt-dlp invocation
+  auth.rs      # Credential load / save
+  config.rs    # Config paths
+fixtures/      # Sample API JSON for tests
+```
+
+## Development
+
+```bash
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo build --release
+```
+
+## Disclaimer
+
+This project is not affiliated with Google or YouTube. It uses undocumented APIs that may break. Use responsibly and respect YouTube’s Terms of Service.
+
+## License
+
+MIT

@@ -1,0 +1,6 @@
+{
+  "cookie": "SID=test_sid_value; HSID=test; __Secure-3PAPISID=test_sapisid_value_abc; __Secure-3PSID=x",
+  "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0",
+  "x-goog-authuser": "0",
+  "origin": "https://music.youtube.com"
+}

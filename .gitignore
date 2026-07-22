@@ -1,0 +1,11 @@
+/target
+**/*.rs.bk
+.DS_Store
+
+# local scratch / secrets — never commit
+temp/
+temp.txt
+headers.json
+cookies.json
+oauth.json
+**/credentials.json
