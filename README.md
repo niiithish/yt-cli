@@ -24,23 +24,27 @@ Uses the unofficial YouTube Music Innertube/web API (same family as [ytmusicapi]
 | [mpv](https://mpv.io/) | Audio playback |
 | [yt-dlp](https://github.com/yt-dlp/yt-dlp) | Resolve YouTube streams for mpv |
 
-```bash
-# Arch / Omarchy-style
-sudo pacman -S mpv yt-dlp
+**yt-cli itself never needs root.** Install it as your normal user with Cargo.
 
-# Debian / Ubuntu
-sudo apt install mpv yt-dlp
+If `mpv` / `yt-dlp` are missing, install them with your package manager (that step often asks for admin rights because packages go under `/usr` — same as installing any other system tool):
+
+```bash
+# only if you don't already have them
+pacman -S mpv yt-dlp          # Arch (use sudo only if your setup requires it)
+# apt install mpv yt-dlp      # Debian / Ubuntu
 ```
+
+Check: `which mpv yt-dlp`
 
 ## Install
 
 ```bash
 git clone https://github.com/niiithish/yt-cli.git
 cd yt-cli
-cargo install --path .
+cargo install --path .        # no sudo — installs to ~/.cargo/bin/yt-cli
 ```
 
-Binary lands in `~/.cargo/bin/yt-cli` (ensure that is on your `PATH`).
+Ensure `~/.cargo/bin` is on your `PATH`.
 
 Or run without installing:
 
