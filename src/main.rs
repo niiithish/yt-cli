@@ -18,7 +18,7 @@ use yt_cli::{Error, Result};
     long_about = "yt-cli: full-screen TUI for searching and playing YouTube Music via mpv + yt-dlp.\n\n\
 Run with no arguments for the TUI. Subcommands remain available for scripting.\n\n\
 External deps: mpv, yt-dlp on PATH.\n\n\
-Keys in TUI: type query → Enter to search → ↑↓ select → Enter to play → s stop → q quit."
+Keys in TUI: type query → Enter to search → ↑↓ select → Enter to play → s stop → q / Ctrl+C / Ctrl+D quit."
 )]
 struct Cli {
     #[command(subcommand)]

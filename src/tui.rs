@@ -50,7 +50,7 @@ impl App {
             query: String::new(),
             results: Vec::new(),
             list_state,
-            status: "Type a query and press Enter to search.  / focus search  ·  ↑↓ select  ·  Enter play  ·  s stop  ·  q quit".into(),
+            status: "Type a query and press Enter to search.  / focus search  ·  ↑↓ select  ·  Enter play  ·  s stop  ·  q / Ctrl+C / Ctrl+D quit".into(),
             now_playing: None,
             player: None,
             searching: false,
@@ -200,12 +200,12 @@ impl App {
     }
 
     fn on_key(&mut self, key: KeyEvent) {
-        if key.kind != KeyEventKind::Press {
+        if key.kind != KeyEventKind::Press && key.kind != KeyEventKind::Repeat {
             return;
         }
 
-        // Global quit
-        if key.code == KeyCode::Char('q') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        // Global quit: Ctrl+C, Ctrl+D, Ctrl+Q
+        if is_quit_key(&key) {
             self.should_quit = true;
             return;
         }
@@ -251,6 +251,19 @@ impl App {
             },
         }
     }
+}
+
+fn is_quit_key(key: &KeyEvent) -> bool {
+    // Ctrl+C / Ctrl+D / Ctrl+Q
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        match key.code {
+            KeyCode::Char('c') | KeyCode::Char('C') => return true,
+            KeyCode::Char('d') | KeyCode::Char('D') => return true,
+            KeyCode::Char('q') | KeyCode::Char('Q') => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 impl Drop for App {
@@ -461,7 +474,7 @@ fn draw_help(frame: &mut ratatui::Frame, area: Rect, app: &App) {
     } else {
         app.status.clone()
     };
-    let keys = "  Enter search/play  ·  j/k or ↑↓  ·  / search  ·  s stop  ·  q quit  ";
+    let keys = "  Enter search/play  ·  j/k or ↑↓  ·  / search  ·  s stop  ·  q / Ctrl+C / Ctrl+D quit  ";
     let p = Paragraph::new(vec![
         Line::from(Span::styled(help, Style::default().fg(Color::White))),
         Line::from(Span::styled(keys, Style::default().fg(Color::DarkGray))),

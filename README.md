@@ -89,7 +89,7 @@ yt-cli
 | **↑↓** / **j** **k** | Move selection |
 | **Enter** / **Space** | Play selected track (mpv, background) |
 | **s** | Stop playback |
-| **q** | Quit |
+| **q** / **Ctrl+C** / **Ctrl+D** | Quit |
 
 ## CLI commands
 
