@@ -12,6 +12,9 @@ Uses the unofficial YouTube Music Innertube/web API (same family as [ytmusicapi]
 ## Features
 
 - **Full-screen TUI** (default) — search, browse results, play in the background
+- **Search cache** — repeated queries load instantly from `~/.config/yt-cli/search_cache.json` (1h TTL)
+- **Favorites** — star tracks locally (`f`), browse them with `v` (stored in `favorites.json`)
+- **Pause / resume** — `Space` or `p` toggles playback via mpv IPC
 - **Scriptable CLI** — `search`, `play`, `liked`, `library` for one-shot use
 - **No account required** for public search + playback
 - Optional **browser-cookie auth** for liked songs and library lists
@@ -84,10 +87,14 @@ yt-cli
 
 | Key | Action |
 |-----|--------|
-| Type + **Enter** | Search (search box focused) |
+| Type + **Enter** | Search (search box focused; cached if recent) |
 | **/** or **i** | Focus search box |
 | **↑↓** / **j** **k** | Move selection |
-| **Enter** / **Space** | Play selected track (mpv, background) |
+| **Enter** | Play selected track (mpv, background) |
+| **Space** / **p** | Pause / resume (or play if nothing is playing) |
+| **P** / **R** | Explicit pause / resume |
+| **f** | Toggle favorite on selected track |
+| **v** | Toggle favorites list ↔ search results |
 | **s** | Stop playback |
 | **q** / **Ctrl+C** / **Ctrl+D** | Quit |
 
@@ -147,7 +154,9 @@ src/
   tui.rs       # Full-screen UI (ratatui)
   client.rs    # YouTube Music Innertube client
   parse.rs     # Response parsers
-  player.rs    # mpv / yt-dlp invocation
+  player.rs    # mpv / yt-dlp + IPC pause/resume
+  cache.rs     # Search result cache
+  favorites.rs # Local favorites store
   auth.rs      # Credential load / save
   config.rs    # Config paths
 fixtures/      # Sample API JSON for tests

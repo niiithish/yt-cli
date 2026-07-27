@@ -12,6 +12,10 @@ pub struct ConfigPaths {
     pub credentials: PathBuf,
     /// Optional OAuth token JSON (same family as ytmusicapi oauth.json).
     pub oauth: PathBuf,
+    /// Persisted search result cache.
+    pub search_cache: PathBuf,
+    /// Local favorite tracks.
+    pub favorites: PathBuf,
 }
 
 impl ConfigPaths {
@@ -27,10 +31,14 @@ impl ConfigPaths {
     pub fn under(root: PathBuf) -> Self {
         let credentials = root.join("credentials.json");
         let oauth = root.join("oauth.json");
+        let search_cache = root.join("search_cache.json");
+        let favorites = root.join("favorites.json");
         Self {
             root,
             credentials,
             oauth,
+            search_cache,
+            favorites,
         }
     }
 
@@ -54,6 +62,8 @@ mod tests {
         let paths = ConfigPaths::under(dir.path().join("yt-cli"));
         assert!(paths.credentials.ends_with("credentials.json"));
         assert!(paths.oauth.ends_with("oauth.json"));
+        assert!(paths.search_cache.ends_with("search_cache.json"));
+        assert!(paths.favorites.ends_with("favorites.json"));
         paths.ensure_root().unwrap();
         assert!(paths.root.is_dir());
     }

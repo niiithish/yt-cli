@@ -1,9 +1,12 @@
 //! Full-screen TUI for search and playback.
 
+use crate::cache::SearchCache;
 use crate::client::YtmClient;
+use crate::config::ConfigPaths;
 use crate::error::{Error, Result};
+use crate::favorites::FavoritesStore;
 use crate::parse::SearchResult;
-use crate::player::{PlayerBackend, PlayerCommand};
+use crate::player::PlayerSession;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
@@ -16,7 +19,6 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Terminal;
 use std::io::{self, Stdout};
-use std::process::Child;
 use std::time::Duration;
 
 /// Which pane has keyboard focus.
@@ -26,35 +28,82 @@ enum Focus {
     Results,
 }
 
+/// What the results list is showing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ListMode {
+    Search,
+    Favorites,
+}
+
 /// Running full-screen app state.
 struct App {
     client: YtmClient,
     focus: Focus,
+    list_mode: ListMode,
     query: String,
+    /// Last search results (kept when browsing favorites so we can return).
+    search_results: Vec<SearchResult>,
     results: Vec<SearchResult>,
     list_state: ListState,
     status: String,
     now_playing: Option<String>,
-    player: Option<Child>,
+    player: Option<PlayerSession>,
     searching: bool,
     should_quit: bool,
+    cache: SearchCache,
+    favorites: FavoritesStore,
 }
 
 impl App {
     fn new(client: YtmClient) -> Self {
+        let paths = ConfigPaths::resolve().unwrap_or_else(|_| {
+            ConfigPaths::under(
+                std::env::temp_dir().join(format!("yt-cli-{}", std::process::id())),
+            )
+        });
+        let _ = paths.ensure_root();
+
+        let favorites = FavoritesStore::load(&paths.favorites);
+        let fav_results = favorites.as_search_results();
+        let fav_n = fav_results.len();
+
         let mut list_state = ListState::default();
-        list_state.select(Some(0));
+        let (list_mode, results, focus, status) = if fav_n > 0 {
+            list_state.select(Some(0));
+            (
+                ListMode::Favorites,
+                fav_results,
+                Focus::Results,
+                format!(
+                    "{fav_n} favorite(s). Enter play · f unfavorite · / search · v toggle list"
+                ),
+            )
+        } else {
+            list_state.select(None);
+            (
+                ListMode::Search,
+                Vec::new(),
+                Focus::Search,
+                "No favorites yet. Type a query and press Enter to search, then f to favorite."
+                    .into(),
+            )
+        };
+
         Self {
             client,
-            focus: Focus::Search,
+            focus,
+            list_mode,
             query: String::new(),
-            results: Vec::new(),
+            search_results: Vec::new(),
+            results,
             list_state,
-            status: "Type a query and press Enter to search.  / focus search  ·  ↑↓ select  ·  Enter play  ·  s stop  ·  q / Ctrl+C / Ctrl+D quit".into(),
+            status,
             now_playing: None,
             player: None,
             searching: false,
             should_quit: false,
+            cache: SearchCache::load(&paths.search_cache),
+            favorites,
         }
     }
 
@@ -69,12 +118,30 @@ impl App {
             .collect()
     }
 
+    fn selected_item(&self) -> Option<&SearchResult> {
+        let idx = self.selected_index()?;
+        let playable = self.playable_results();
+        playable.get(idx).copied()
+    }
+
     fn run_search(&mut self) {
         let q = self.query.trim().to_string();
         if q.is_empty() {
             self.status = "Enter a search query first.".into();
             return;
         }
+
+        // Prefer disk/memory cache for instant re-search.
+        if let Some(cached) = self.cache.get(&q, Some("songs")) {
+            self.apply_results(cached, &q, true);
+            return;
+        }
+        // Broader cache key if songs filter was empty last time.
+        if let Some(cached) = self.cache.get(&q, None) {
+            self.apply_results(cached, &q, true);
+            return;
+        }
+
         self.searching = true;
         self.status = format!("Searching for “{q}”…");
         // Search is blocking; UI shows "searching" after next frame if we painted first.
@@ -85,6 +152,7 @@ impl App {
                     .into_iter()
                     .filter(|r| r.playable_id().is_some())
                     .collect();
+                let mut filter_used = Some("songs");
                 if playable.is_empty() {
                     // Retry without filter for broader hits
                     match self.client.search(&q, None) {
@@ -93,6 +161,7 @@ impl App {
                                 .into_iter()
                                 .filter(|r| r.playable_id().is_some())
                                 .collect();
+                            filter_used = None;
                         }
                         Err(e) => {
                             self.status = format!("Search failed: {e}");
@@ -101,16 +170,11 @@ impl App {
                         }
                     }
                 }
-                let n = playable.len();
-                self.results = playable;
-                if n == 0 {
-                    self.list_state.select(None);
-                    self.status = format!("No playable results for “{q}”.");
-                } else {
-                    self.list_state.select(Some(0));
-                    self.focus = Focus::Results;
-                    self.status = format!("{n} result(s). ↑↓ to select, Enter to play.");
+                if let Err(e) = self.cache.put(&q, filter_used, playable.clone()) {
+                    // Non-fatal: still show results.
+                    self.status = format!("Cached write failed ({e}); showing results anyway.");
                 }
+                self.apply_results(playable, &q, false);
             }
             Err(e) => {
                 self.status = format!("Search failed: {e}");
@@ -119,17 +183,28 @@ impl App {
         self.searching = false;
     }
 
+    fn apply_results(&mut self, playable: Vec<SearchResult>, q: &str, from_cache: bool) {
+        let n = playable.len();
+        self.search_results = playable.clone();
+        self.results = playable;
+        self.list_mode = ListMode::Search;
+        if n == 0 {
+            self.list_state.select(None);
+            self.status = format!("No playable results for “{q}”.");
+        } else {
+            self.list_state.select(Some(0));
+            self.focus = Focus::Results;
+            let src = if from_cache { " (cached)" } else { "" };
+            self.status = format!("{n} result(s){src}. ↑↓ select · Enter play · f favorite · Space pause");
+        }
+        self.searching = false;
+    }
+
     fn play_selected(&mut self) {
-        let playable = self.playable_results();
-        let Some(idx) = self.selected_index() else {
+        let Some(item) = self.selected_item().cloned() else {
             self.status = "Nothing selected.".into();
             return;
         };
-        if idx >= playable.len() {
-            self.status = "Nothing selected.".into();
-            return;
-        }
-        let item = playable[idx];
         let Some(id) = item.playable_id().map(str::to_string) else {
             self.status = "Selected item has no playable id.".into();
             return;
@@ -137,12 +212,11 @@ impl App {
         let title = item.title.clone();
         let artists = item.artists_display();
         self.stop_player();
-        let cmd = PlayerCommand::for_video_id(&id, PlayerBackend::Mpv);
-        match cmd.spawn_background() {
-            Ok(child) => {
-                self.player = Some(child);
+        match PlayerSession::start(&id) {
+            Ok(session) => {
+                self.player = Some(session);
                 self.now_playing = Some(format!("{title} — {artists}  [{id}]"));
-                self.status = "Playing…  s to stop".into();
+                self.status = "Playing…  Space/p pause · s stop · f favorite".into();
             }
             Err(e) => {
                 self.status = format!("Play failed: {e}");
@@ -152,9 +226,8 @@ impl App {
     }
 
     fn stop_player(&mut self) {
-        if let Some(mut child) = self.player.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Some(mut session) = self.player.take() {
+            session.stop();
         }
         if self.now_playing.is_some() {
             self.now_playing = None;
@@ -162,10 +235,122 @@ impl App {
         }
     }
 
+    fn toggle_pause(&mut self) {
+        let Some(session) = self.player.as_mut() else {
+            // Nothing playing — treat as play selected.
+            self.play_selected();
+            return;
+        };
+        match session.toggle_pause() {
+            Ok(paused) => {
+                if paused {
+                    self.status = "Paused.  Space/p to resume · s stop".into();
+                } else {
+                    self.status = "Playing…  Space/p pause · s stop".into();
+                }
+            }
+            Err(e) => {
+                self.status = format!("Pause/resume failed: {e}");
+            }
+        }
+    }
+
+    fn pause(&mut self) {
+        let Some(session) = self.player.as_mut() else {
+            self.status = "Nothing playing to pause.".into();
+            return;
+        };
+        if session.is_paused() {
+            self.status = "Already paused.  Space/p to resume".into();
+            return;
+        }
+        match session.pause() {
+            Ok(()) => self.status = "Paused.  Space/p to resume · s stop".into(),
+            Err(e) => self.status = format!("Pause failed: {e}"),
+        }
+    }
+
+    fn resume(&mut self) {
+        let Some(session) = self.player.as_mut() else {
+            self.status = "Nothing playing to resume.".into();
+            return;
+        };
+        if !session.is_paused() {
+            self.status = "Already playing.  Space/p to pause".into();
+            return;
+        }
+        match session.resume() {
+            Ok(()) => self.status = "Playing…  Space/p pause · s stop".into(),
+            Err(e) => self.status = format!("Resume failed: {e}"),
+        }
+    }
+
+    fn toggle_favorite_selected(&mut self) {
+        let Some(item) = self.selected_item().cloned() else {
+            self.status = "Nothing selected to favorite.".into();
+            return;
+        };
+        match self.favorites.toggle_from_result(&item) {
+            Ok((true, title)) => {
+                self.status = format!("★ Favorited “{title}”.  v to view favorites");
+                // Refresh favorites view if currently showing it.
+                if self.list_mode == ListMode::Favorites {
+                    self.show_favorites();
+                }
+            }
+            Ok((false, title)) => {
+                self.status = format!("☆ Removed “{title}” from favorites.");
+                if self.list_mode == ListMode::Favorites {
+                    self.show_favorites();
+                }
+            }
+            Err(e) => {
+                self.status = format!("Favorite failed: {e}");
+            }
+        }
+    }
+
+    fn show_favorites(&mut self) {
+        let list = self.favorites.as_search_results();
+        let n = list.len();
+        self.results = list;
+        self.list_mode = ListMode::Favorites;
+        self.focus = Focus::Results;
+        if n == 0 {
+            self.list_state.select(None);
+            self.status = "No favorites yet. Select a track and press f.".into();
+        } else {
+            let sel = self.list_state.selected().unwrap_or(0).min(n - 1);
+            self.list_state.select(Some(sel));
+            self.status = format!("{n} favorite(s). Enter play · f unfavorite · v back to search");
+        }
+    }
+
+    fn show_search_results(&mut self) {
+        self.results = self.search_results.clone();
+        self.list_mode = ListMode::Search;
+        let n = self.playable_results().len();
+        if n == 0 {
+            self.list_state.select(None);
+            self.status = "No search results. Type a query and press Enter.".into();
+        } else {
+            let sel = self.list_state.selected().unwrap_or(0).min(n - 1);
+            self.list_state.select(Some(sel));
+            self.status = format!("{n} result(s). ↑↓ select · Enter play · f favorite · v favorites");
+        }
+    }
+
+    fn toggle_list_mode(&mut self) {
+        match self.list_mode {
+            ListMode::Search => self.show_favorites(),
+            ListMode::Favorites => self.show_search_results(),
+        }
+    }
+
     /// Reap finished player so status stays accurate.
     fn poll_player(&mut self) {
-        if let Some(child) = self.player.as_mut() {
-            match child.try_wait() {
+        if let Some(session) = self.player.as_mut() {
+            match session.try_wait() {
                 Ok(Some(_)) => {
                     self.player = None;
                     self.now_playing = None;
@@ -210,6 +395,17 @@ impl App {
             return;
         }
 
+        // Global playback controls (work even while typing if Ctrl held)
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            match key.code {
+                KeyCode::Char('p') | KeyCode::Char('P') => {
+                    self.toggle_pause();
+                    return;
+                }
+                _ => {}
+            }
+        }
+
         match self.focus {
             Focus::Search => match key.code {
                 KeyCode::Esc => {
@@ -224,15 +420,24 @@ impl App {
                     self.query.pop();
                 }
                 KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    // Single-letter shortcuts only when query is empty (like q for quit)
+                    if self.query.is_empty() {
+                        match c {
+                            'q' => {
+                                self.should_quit = true;
+                                return;
+                            }
+                            'v' => {
+                                self.toggle_list_mode();
+                                return;
+                            }
+                            _ => {}
+                        }
+                    }
                     self.query.push(c);
                 }
-                KeyCode::Tab | KeyCode::Down => {
-                    if !self.results.is_empty() {
-                        self.focus = Focus::Results;
-                    }
-                }
-                KeyCode::Char('q') if self.query.is_empty() => {
-                    self.should_quit = true;
+                KeyCode::Tab | KeyCode::Down if !self.results.is_empty() => {
+                    self.focus = Focus::Results;
                 }
                 _ => {}
             },
@@ -242,9 +447,16 @@ impl App {
                     self.focus = Focus::Search;
                 }
                 KeyCode::Char('s') | KeyCode::Char('x') => self.stop_player(),
+                KeyCode::Char('f') => self.toggle_favorite_selected(),
+                KeyCode::Char('v') => self.toggle_list_mode(),
+                // Pause / resume (and play if idle)
+                KeyCode::Char(' ') | KeyCode::Char('p') => self.toggle_pause(),
+                // Explicit pause / resume
+                KeyCode::Char('P') => self.pause(),
+                KeyCode::Char('R') => self.resume(),
                 KeyCode::Down | KeyCode::Char('j') => self.select_next(),
                 KeyCode::Up | KeyCode::Char('k') => self.select_prev(),
-                KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Char('p') => self.play_selected(),
+                KeyCode::Enter => self.play_selected(),
                 KeyCode::Esc => self.focus = Focus::Search,
                 KeyCode::Tab => self.focus = Focus::Search,
                 _ => {}
@@ -303,7 +515,6 @@ fn run_loop(
         terminal
             .draw(|f| ui(f, app))
             .map_err(|e| Error::Message(format!("draw: {e}")))?;
-        // list_state is updated inside ui via mutable borrow — selection lives on app
 
         if app.should_quit {
             app.stop_player();
@@ -337,14 +548,15 @@ fn ui(frame: &mut ratatui::Frame, app: &mut App) {
         ])
         .split(area);
 
-    draw_title(frame, chunks[0]);
+    draw_title(frame, chunks[0], app);
     draw_search(frame, chunks[1], app);
     draw_results(frame, chunks[2], app);
     draw_now_playing(frame, chunks[3], app);
     draw_help(frame, chunks[4], app);
 }
 
-fn draw_title(frame: &mut ratatui::Frame, area: Rect) {
+fn draw_title(frame: &mut ratatui::Frame, area: Rect, app: &App) {
+    let fav_n = app.favorites.len();
     let title = Paragraph::new(Line::from(vec![
         Span::styled(
             " yt-cli ",
@@ -359,7 +571,7 @@ fn draw_title(frame: &mut ratatui::Frame, area: Rect) {
                 .fg(Color::Magenta)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::raw("  ·  full-screen player"),
+        Span::raw(format!("  ·  ★ {fav_n} favorites")),
     ]))
     .block(
         Block::default()
@@ -376,7 +588,11 @@ fn draw_search(frame: &mut ratatui::Frame, area: Rect, app: &App) {
     } else {
         Style::default().fg(Color::DarkGray)
     };
-    let label = if focused { " Search (active) " } else { " Search  [/] " };
+    let label = if focused {
+        " Search (active) "
+    } else {
+        " Search  [/] "
+    };
     let cursor = if focused { "█" } else { "" };
     let text = format!(" {}{}", app.query, cursor);
     let p = Paragraph::new(text)
@@ -402,10 +618,18 @@ fn draw_results(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
         Style::default().fg(Color::DarkGray)
     };
 
-    let n = app.results.iter().filter(|r| r.playable_id().is_some()).count();
+    let n = app
+        .results
+        .iter()
+        .filter(|r| r.playable_id().is_some())
+        .count();
+    let empty_msg = match app.list_mode {
+        ListMode::Search => "  No results yet — type a query above and press Enter.",
+        ListMode::Favorites => "  No favorites yet — select a track and press f.",
+    };
     let items: Vec<ListItem> = if n == 0 {
         vec![ListItem::new(Span::styled(
-            "  No results yet — type a query above and press Enter.",
+            empty_msg,
             Style::default().fg(Color::DarkGray),
         ))]
     } else {
@@ -415,8 +639,17 @@ fn draw_results(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
             .enumerate()
             .map(|(i, r)| {
                 let id = r.playable_id().unwrap_or("-");
+                let star = if r
+                    .playable_id()
+                    .map(|id| app.favorites.contains(id))
+                    .unwrap_or(false)
+                {
+                    "★"
+                } else {
+                    " "
+                };
                 let line = format!(
-                    " {:>2}.  {}  —  {}   ({})",
+                    " {star} {:>2}.  {}  —  {}   ({})",
                     i + 1,
                     r.title,
                     r.artists_display(),
@@ -427,12 +660,17 @@ fn draw_results(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
             .collect()
     };
 
+    let title = match app.list_mode {
+        ListMode::Search => format!(" Results ({n}) "),
+        ListMode::Favorites => format!(" ★ Favorites ({n})  [v = search] "),
+    };
+
     let list = List::new(items)
         .block(
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(border)
-                .title(format!(" Results ({n}) ")),
+                .title(title),
         )
         .highlight_style(
             Style::default()
@@ -446,11 +684,18 @@ fn draw_results(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
 }
 
 fn draw_now_playing(frame: &mut ratatui::Frame, area: Rect, app: &App) {
+    let paused = app.player.as_ref().map(|p| p.is_paused()).unwrap_or(false);
     let (text, style) = if let Some(ref np) = app.now_playing {
+        let prefix = if paused { " ⏸  " } else { " ♪  " };
+        let suffix = if paused { "  [PAUSED]" } else { "" };
         (
-            format!(" ♪  {np}"),
+            format!("{prefix}{np}{suffix}"),
             Style::default()
-                .fg(Color::Yellow)
+                .fg(if paused {
+                    Color::LightBlue
+                } else {
+                    Color::Yellow
+                })
                 .add_modifier(Modifier::BOLD),
         )
     } else {
@@ -459,11 +704,16 @@ fn draw_now_playing(frame: &mut ratatui::Frame, area: Rect, app: &App) {
             Style::default().fg(Color::DarkGray),
         )
     };
+    let title = if paused {
+        " Now playing (paused) "
+    } else {
+        " Now playing "
+    };
     let p = Paragraph::new(text).style(style).block(
         Block::default()
             .borders(Borders::ALL)
             .border_style(Style::default().fg(Color::Yellow))
-            .title(" Now playing "),
+            .title(title),
     );
     frame.render_widget(p, area);
 }
@@ -474,7 +724,7 @@ fn draw_help(frame: &mut ratatui::Frame, area: Rect, app: &App) {
     } else {
         app.status.clone()
     };
-    let keys = "  Enter search/play  ·  j/k or ↑↓  ·  / search  ·  s stop  ·  q / Ctrl+C / Ctrl+D quit  ";
+    let keys = "  Enter play/search  ·  Space/p pause·resume  ·  f favorite  ·  v favorites  ·  s stop  ·  q quit  ";
     let p = Paragraph::new(vec![
         Line::from(Span::styled(help, Style::default().fg(Color::White))),
         Line::from(Span::styled(keys, Style::default().fg(Color::DarkGray))),
