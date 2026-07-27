@@ -46,7 +46,10 @@ struct App {
     results: Vec<SearchResult>,
     list_state: ListState,
     status: String,
+    /// Display line for the now-playing bar.
     now_playing: Option<String>,
+    /// Video id of the active track (for list-row indicator).
+    now_playing_id: Option<String>,
     player: Option<PlayerSession>,
     searching: bool,
     should_quit: bool,
@@ -99,6 +102,7 @@ impl App {
             list_state,
             status,
             now_playing: None,
+            now_playing_id: None,
             player: None,
             searching: false,
             should_quit: false,
@@ -215,12 +219,14 @@ impl App {
         match PlayerSession::start(&id) {
             Ok(session) => {
                 self.player = Some(session);
+                self.now_playing_id = Some(id.clone());
                 self.now_playing = Some(format!("{title} — {artists}  [{id}]"));
                 self.status = "Playing…  Space/p pause · s stop · f favorite".into();
             }
             Err(e) => {
                 self.status = format!("Play failed: {e}");
                 self.now_playing = None;
+                self.now_playing_id = None;
             }
         }
     }
@@ -229,8 +235,9 @@ impl App {
         if let Some(mut session) = self.player.take() {
             session.stop();
         }
-        if self.now_playing.is_some() {
+        if self.now_playing.is_some() || self.now_playing_id.is_some() {
             self.now_playing = None;
+            self.now_playing_id = None;
             self.status = "Stopped.".into();
         }
     }
@@ -354,6 +361,7 @@ impl App {
                 Ok(Some(_)) => {
                     self.player = None;
                     self.now_playing = None;
+                    self.now_playing_id = None;
                     if !self.status.starts_with("Search") && !self.status.starts_with("No ") {
                         self.status = "Playback finished.".into();
                     }
@@ -361,6 +369,7 @@ impl App {
                 Ok(None) => {}
                 Err(_) => {
                     self.player = None;
+                    self.now_playing_id = None;
                 }
             }
         }
@@ -627,6 +636,12 @@ fn draw_results(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
         ListMode::Search => "  No results yet — type a query above and press Enter.",
         ListMode::Favorites => "  No favorites yet — select a track and press f.",
     };
+
+    // Inner list width: borders (2) + highlight symbol ("▶ " = 2 cols).
+    let row_width = area.width.saturating_sub(4) as usize;
+    let playing_id = app.now_playing_id.as_deref();
+    let paused = app.player.as_ref().map(|p| p.is_paused()).unwrap_or(false);
+
     let items: Vec<ListItem> = if n == 0 {
         vec![ListItem::new(Span::styled(
             empty_msg,
@@ -641,21 +656,42 @@ fn draw_results(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
                 let id = r.playable_id().unwrap_or("-");
                 let star = if r
                     .playable_id()
-                    .map(|id| app.favorites.contains(id))
+                    .map(|vid| app.favorites.contains(vid))
                     .unwrap_or(false)
                 {
                     "★"
                 } else {
                     " "
                 };
-                let line = format!(
+                let left = format!(
                     " {star} {:>2}.  {}  —  {}   ({})",
                     i + 1,
                     r.title,
                     r.artists_display(),
                     id
                 );
-                ListItem::new(line)
+
+                let is_current = playing_id == Some(id);
+                if is_current {
+                    let (badge, badge_style) = if paused {
+                        (
+                            " ⏸ PAUSED ",
+                            Style::default()
+                                .fg(Color::LightBlue)
+                                .add_modifier(Modifier::BOLD),
+                        )
+                    } else {
+                        (
+                            " ♪ PLAYING ",
+                            Style::default()
+                                .fg(Color::Yellow)
+                                .add_modifier(Modifier::BOLD),
+                        )
+                    };
+                    ListItem::new(row_with_right_badge(&left, badge, badge_style, row_width))
+                } else {
+                    ListItem::new(left)
+                }
             })
             .collect()
     };
@@ -681,6 +717,63 @@ fn draw_results(frame: &mut ratatui::Frame, area: Rect, app: &mut App) {
         .highlight_symbol("▶ ");
 
     frame.render_stateful_widget(list, area, &mut app.list_state);
+}
+
+/// Build a list row with `badge` right-aligned within `width` columns.
+fn row_with_right_badge(left: &str, badge: &str, badge_style: Style, width: usize) -> Line<'static> {
+    // Approximate terminal columns (ASCII-heavy rows; badges are short).
+    let left_cols = display_cols(left);
+    let badge_cols = display_cols(badge);
+    if width == 0 {
+        return Line::from(Span::raw(left.to_string()));
+    }
+    if left_cols + badge_cols >= width {
+        // Not enough room: trim left and stick badge at the end.
+        let keep = width.saturating_sub(badge_cols + 1);
+        let trimmed = trim_to_cols(left, keep);
+        return Line::from(vec![
+            Span::raw(format!("{trimmed} ")),
+            Span::styled(badge.to_string(), badge_style),
+        ]);
+    }
+    let pad = width - left_cols - badge_cols;
+    Line::from(vec![
+        Span::raw(left.to_string()),
+        Span::raw(" ".repeat(pad)),
+        Span::styled(badge.to_string(), badge_style),
+    ])
+}
+
+fn display_cols(s: &str) -> usize {
+    // Treat most chars as 1 col; common wide glyphs as 2.
+    s.chars()
+        .map(|c| match c {
+            '♪' | '⏸' | '★' | '☆' | '▶' | '♫' | '…' => 2,
+            c if (c as u32) > 0x2E80 => 2,
+            _ => 1,
+        })
+        .sum()
+}
+
+fn trim_to_cols(s: &str, max_cols: usize) -> String {
+    if max_cols == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut cols = 0usize;
+    for c in s.chars() {
+        let w = match c {
+            '♪' | '⏸' | '★' | '☆' | '▶' | '♫' | '…' => 2,
+            c if (c as u32) > 0x2E80 => 2,
+            _ => 1,
+        };
+        if cols + w > max_cols {
+            break;
+        }
+        out.push(c);
+        cols += w;
+    }
+    out
 }
 
 fn draw_now_playing(frame: &mut ratatui::Frame, area: Rect, app: &App) {
